@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="PocketFlow" />
+    <meta name="theme-color" content="#090d16" />
+    <title>PocketFlow — Daily Expense Tracker</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
+    <style>
+        html, body {
+            background-color: #090d16;
+            color: #f1f5f9;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            -webkit-tap-highlight-color: transparent;
+            margin: 0;
+            padding: 0;
+        }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body class="bg-[#090d16] text-slate-100 antialiased">
+    <div id="app" class="max-w-md mx-auto min-h-screen bg-[#0b101b] flex flex-col pb-24 border-x border-slate-800/60 relative"></div>
+
+    <script>
+    (function () {
+        const STORAGE_KEY = 'pocketflow_v2_state';
+
+        const CATS = {
+            food:      { label: 'Food',      icon: 'restaurant',     badge: 'text-amber-300 bg-amber-500/15 border-amber-500/30',   bar: 'bg-amber-400' },
+            coffee:    { label: 'Coffee',    icon: 'local_cafe',     badge: 'text-orange-300 bg-orange-500/15 border-orange-500/30', bar: 'bg-orange-400' },
+            transport: { label: 'Transport', icon: 'directions_bus', badge: 'text-sky-300 bg-sky-500/15 border-sky-500/30',         bar: 'bg-sky-400' },
+            groceries: { label: 'Groceries', icon: 'shopping_bag',   badge: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30', bar: 'bg-emerald-400' },
+            bills:     { label: 'Bills',     icon: 'receipt_long',   badge: 'text-rose-300 bg-rose-500/15 border-rose-500/30',       bar: 'bg-rose-400' },
+            shopping:  { label: 'Shopping',  icon: 'checkroom',      badge: 'text-purple-300 bg-purple-500/15 border-purple-500/30', bar: 'bg-purple-400' },
+            other:     { label: 'Other',     icon: 'category',       badge: 'text-slate-300 bg-slate-500/15 border-slate-500/30',     bar: 'bg-slate-400' }
+        };
+
+        const WALLETS = {
+            cash:  { label: 'Cash',  badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+            bkash: { label: 'bKash', badge: 'bg-pink-500/15 text-pink-300 border-pink-500/30' },
+            nagad: { label: 'Nagad', badge: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
+            card:  { label: 'Card',  badge: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' }
+        };
+
+        const DEFAULT_PRESETS = [
+            { id: 'p-1', label: 'Rickshaw',     amount: 40,  category: 'transport', wallet: 'cash' },
+            { id: 'p-2', label: 'Cha & Snacks', amount: 60,  category: 'coffee',    wallet: 'cash' },
+            { id: 'p-3', label: 'Lunch',        amount: 180, category: 'food',      wallet: 'bkash' },
+            { id: 'p-4', label: 'Coffee',       amount: 150, category: 'coffee',    wallet: 'card' }
+        ];
+
+        function normCat(v) {
+            const s = String(v || 'other').toLowerCase().trim();
+            if (CATS[s]) return s;
+            if (s.includes('food') || s.includes('dining')) return 'food';
+            if (s.includes('coffee') || s.includes('cha') || s.includes('tea')) return 'coffee';
+            if (s.includes('trans') || s.includes('bus') || s.includes('rickshaw')) return 'transport';
+            if (s.includes('grocer') || s.includes('bazar')) return 'groceries';
+            if (s.includes('bill') || s.includes('rent') || s.includes('fee')) return 'bills';
+            if (s.includes('shop')) return 'shopping';
+            return 'other';
+        }
+
+        function normWallet(v) {
+            const s = String(v || 'cash').toLowerCase().trim();
+            return WALLETS[s] ? s : 'cash';
+        }
+
+        function normExpense(item, i) {
+            if (!item || typeof item !== 'object') return null;
+            const amt = Number(item.amount);
+            if (!Number.isFinite(amt) || amt <= 0) return null;
+            const ts = Number(item.timestamp) || (item.date ? Date.parse(item.date) : Date.now() - i);
+            const safeTs = Number.isFinite(ts) && ts > 0 ? ts : (Date.now() - i);
+            const dateStr = (typeof item.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(item.date))
+                ? item.date.slice(0, 10)
+                : new Date(safeTs).toISOString().slice(0, 10);
+            return {
+                id: String(item.id || ('exp-' + safeTs + '-' + i)),
+                amount: amt,
+                category: normCat(item.category),
+                wallet: normWallet(item.wallet),
+                note: String(item.note || ''),
+                date: dateStr,
+                timestamp: safeTs
+            };
+        }
+
+        function loadState() {
+            const base = {
+                settings: { currency: '৳', monthlyBudget: 35000, darkMode: true },
+                presets: DEFAULT_PRESETS.slice(),
+                expenses: []
+            };
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                if (!raw) return base;
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object') {
+                    if (parsed.settings) {
+                        if (parsed.settings.currency) base.settings.currency = String(parsed.settings.currency);
+                        const b = Number(parsed.settings.monthlyBudget);
+                        if (Number.isFinite(b) && b > 0) base.settings.monthlyBudget = b;
+                    }
+                    if (Array.isArray(parsed.presets) && parsed.presets.length) {
+                        base.presets = parsed.presets.map((p, idx) => ({
+                            id: String(p.id || ('p-' + idx)),
+                            label: String(p.label || 'Preset'),
+                            amount: Number(p.amount) || 0,
+                            category: normCat(p.category),
+                            wallet: normWallet(p.wallet)
+                        })).filter(p => p.amount > 0);
+                    }
+                    const rawList = Array.isArray(parsed.expenses)
+                        ? parsed.expenses
+                        : (Array.isArray(parsed.transactions) ? parsed.transactions : []);
+                    base.expenses = rawList.map(normExpense).filter(Boolean);
+                    base.expenses.sort((a, b) => b.timestamp - a.timestamp);
+                }
+            } catch (e) {
+                console.warn('Load warning:', e);
+            }
+            return base;
+        }
+
+        const loaded = loadState();
+        const now = new Date();
+        const currentYm = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+        const todayStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+
+        const state = {
+            activeTab: 'home',
+            selectedMonth: loaded.expenses.some(e => e.date.startsWith(currentYm))
+                ? currentYm
+                : (loaded.expenses[0] ? loaded.expenses[0].date.slice(0, 7) : currentYm),
+            selectedDay: null,
+            categoryFilter: 'all',
+            searchQuery: '',
+            settings: loaded.settings,
+            presets: loaded.presets,
+            expenses: loaded.expenses,
+            showAddSheet: false,
+            showBudgetModal: false,
+            showBackupModal: false,
+            formAmount: '',
+            formNote: '',
+            formCategory: 'food',
+            formWallet: 'cash',
+            formDate: todayStr,
+            toast: ''
+        };
+
+        function esc(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function persist() {
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                    version: 2,
+                    settings: state.settings,
+                    presets: state.presets,
+                    expenses: state.expenses
+                }));
+            } catch (e) {
+                console.error('Persist error:', e);
+            }
+        }
+
+        function toast(msg) {
+            state.toast = msg;
+            render();
+            clearTimeout(window.__pfTimer);
+            window.__pfTimer = setTimeout(() => {
+                state.toast = '';
+                render();
+            }, 2200);
+        }
+
+        function monthLabel(ym) {
+            if (ym === 'all') return 'All Time';
+            const parts = String(ym).split('-');
+            const y = Number(parts[0]);
+            const m = Number(parts[1]);
+            if (!y || !m) return ym;
+            return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+        }
+
+        function shortDate(d) {
+            const parts = String(d).split('-');
+            if (parts.length !== 3) return d;
+            return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]))
+                .toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        }
+
+        function getMonths() {
+            const set = new Set([currentYm]);
+            for (let i = 0; i < state.expenses.length; i++) {
+                const d = state.expenses[i].date;
+                if (d && d.length >= 7) set.add(d.slice(0, 7));
+            }
+            return Array.from(set).sort().reverse();
+        }
+
+        function getPeriodExpenses() {
+            if (state.selectedMonth === 'all') return state.expenses.slice();
+            return state.expenses.filter(e => e.date.indexOf(state.selectedMonth) === 0);
+        }
+
+        function getFiltered() {
+            const q = state.searchQuery.trim().toLowerCase();
+            return getPeriodExpenses().filter(e => {
+                if (state.selectedDay && e.date !== state.selectedDay) return false;
+                if (state.categoryFilter !== 'all' && e.category !== state.categoryFilter) return false;
+                if (q) {
+                    const cLbl = (CATS[e.category] ? CATS[e.category].label : e.category).toLowerCase();
+                    const wLbl = (WALLETS[e.wallet] ? WALLETS[e.wallet].label : e.wallet).toLowerCase();
+                    const hit = (e.note || '').toLowerCase().indexOf(q) !== -1 ||
+                                cLbl.indexOf(q) !== -1 ||
+                                wLbl.indexOf(q) !== -1 ||
+                                e.date.indexOf(q) !== -1 ||
+                                String(e.amount).indexOf(q) !== -1;
+                    if (!hit) return false;
+                }
+                return true;
+            });
+        }
+
+        function addEntry(amount, note, category, wallet, dateStr) {
+            const amt = Number(amount);
+            if (!Number.isFinite(amt) || amt <= 0) {
+                toast('Enter a valid amount');
+                return;
+            }
+            const cleanDate = (/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '')) ? dateStr : todayStr;
+            const item = {
+                id: 'exp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+                amount: amt,
+                category: normCat(category),
+                wallet: normWallet(wallet),
+                note: String(note || '').trim(),
+                date: cleanDate,
+                timestamp: Date.now()
+            };
+            state.expenses.unshift(item);
+            state.formAmount = '';
+            state.formNote = '';
+            state.showAddSheet = false;
+            if (state.selectedMonth !== 'all' && cleanDate.indexOf(state.selectedMonth) !== 0) {
+                state.selectedMonth = cleanDate.slice(0, 7);
+            }
+            persist();
+            render();
+            toast('Added ' + state.settings.currency + amt.toLocaleString());
+        }
+
+        function parseQuick(raw) {
+            const txt = String(raw || '').trim();
+            if (!txt) return null;
+            const tokens = txt.split(/\s+/);
+            let amt = null;
+            let wallet = 'cash';
+            const words = [];
+
+            for (let i = 0; i < tokens.length; i++) {
+                const t = tokens[i];
+                const numStr = t.replace(/[৳$€,]/g, '');
+                if (amt === null && numStr !== '' && !Number.isNaN(Number(numStr)) && Number(numStr) > 0) {
+                    amt = Number(numStr);
+                } else if (['cash', 'bkash', 'nagad', 'card'].indexOf(t.toLowerCase()) !== -1) {
+                    wallet = t.toLowerCase();
+                } else {
+                    words.push(t);
+                }
+            }
+            if (!amt) return null;
+            const note = words.join(' ');
+            const l = note.toLowerCase();
+            let category = 'food';
+            if (/(rickshaw|uber|bus|metro|cng|fare|bracu|buet|banani|transport)/.test(l)) category = 'transport';
+            else if (/(coffee|cha|tea|chill|latte)/.test(l)) category = 'coffee';
+            else if (/(grocer|milk|fish|chicken|vegg|rice|bazar|market)/.test(l)) category = 'groceries';
+            else if (/(rent|bill|fee|electric|wifi|internet|hall)/.test(l)) category = 'bills';
+            else if (/(shop|spectacle|shirt|shoe)/.test(l)) category = 'shopping';
+            else if (!note) category = 'other';
+
+            return { amount: amt, note: note, category: category, wallet: wallet };
+        }
+
+        function downloadJson() {
+            const payload = {
+                version: 2,
+                exportedAt: new Date().toISOString(),
+                settings: state.settings,
+                presets: state.presets,
+                expenses: state.expenses
+            };
+            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'pocketflow_backup_' + todayStr + '.json';
+            a.click();
+            URL.revokeObjectURL(url);
+            toast('JSON backup saved');
+        }
+
+        function downloadCsv() {
+            const rows = [['Date', 'Category', 'Wallet', 'Note', 'Amount']];
+            const list = getPeriodExpenses();
+            for (let i = 0; i < list.length; i++) {
+                const e = list[i];
+                rows.push([
+                    e.date,
+                    CATS[e.category] ? CATS[e.category].label : e.category,
+                    WALLETS[e.wallet] ? WALLETS[e.wallet].label : e.wallet,
+                    '"' + String(e.note || '').replace(/"/g, '""') + '"',
+                    e.amount
+                ]);
+            }
+            const csv = rows.map(r => r.join(',')).join('\n');
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'pocketflow_' + state.selectedMonth + '.csv';
+            a.click();
+            URL.revokeObjectURL(url);
+            toast('CSV exported');
+        }
+
+        function importJsonFile(file) {
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function () {
+                try {
+                    const data = JSON.parse(String(reader.result || '{}'));
+                    const rawList = Array.isArray(data)
+                        ? data
+                        : (Array.isArray(data.expenses) ? data.expenses : (Array.isArray(data.transactions) ? data.transactions : null));
+                    if (!rawList) {
+                        toast('Invalid JSON structure');
+                        return;
+                    }
+                    const seen = new Set(state.expenses.map(e => e.id));
+                    let added = 0;
+                    for (let i = 0; i < rawList.length; i++) {
+                        const item = normExpense(rawList[i], i);
+                        if (item && !seen.has(item.id)) {
+                            seen.add(item.id);
+                            state.expenses.push(item);
+                            added++;
+                        }
+                    }
+                    state.expenses.sort((a, b) => b.timestamp - a.timestamp);
+                    if (data.settings) {
+                        if (data.settings.currency) state.settings.currency = String(data.settings.currency);
+                        const b = Number(data.settings.monthlyBudget);
+                        if (Number.isFinite(b) && b > 0) state.settings.monthlyBudget = b;
+                    }
+                    if (Array.isArray(data.presets) && data.presets.length) {
+                        state.presets = data.presets.map((p, idx) => ({
+                            id: String(p.id || ('p-' + idx)),
+                            label: String(p.label || 'Preset'),
+                            amount: Number(p.amount) || 0,
+                            category: normCat(p.category),
+                            wallet: normWallet(p.wallet)
+                        })).filter(p => p.amount > 0);
+                    }
+                    if (state.expenses.length > 0 && !state.expenses.some(e => e.date.indexOf(state.selectedMonth) === 0)) {
+                        state.selectedMonth = state.expenses[0].date.slice(0, 7);
+                    }
+                    persist();
+                    state.showBackupModal = false;
+                    render();
+                    toast('Restored ' + added + ' new entries (' + state.expenses.length + ' total)');
+                } catch (err) {
+                    toast('Could not read JSON file');
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        function buildHeatmapHtml(ym, list) {
+            if (ym === 'all') return '';
+            const parts = ym.split('-');
+            const y = Number(parts[0]);
+            const m = Number(parts[1]);
+            if (!y || !m) return '';
+
+            const firstDow = new Date(y, m - 1, 1).getDay();
+            const daysCnt = new Date(y, m, 0).getDate();
+            const daySums = {};
+            for (let i = 0; i < list.length; i++) {
+                daySums[list[i].date] = (daySums[list[i].date] || 0) + list[i].amount;
+            }
+            const vals = Object.keys(daySums).map(k => daySums[k]).filter(v => v > 0);
+            const avg = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length) : 500;
+
+            const cells = [];
+            for (let i = 0; i < firstDow; i++) {
+                cells.push('<div class="h-10 rounded-xl"></div>');
+            }
+            for (let day = 1; day <= daysCnt; day++) {
+                const ds = y + '-' + String(m).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+                const spent = daySums[ds] || 0;
+                let cls = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25';
+                if (spent > 0 && spent <= avg * 0.7) cls = 'bg-sky-500/20 text-sky-200 border-sky-500/35';
+                else if (spent > avg * 0.7 && spent <= avg * 1.5) cls = 'bg-amber-500/25 text-amber-200 border-amber-500/40';
+                else if (spent > avg * 1.5) cls = 'bg-rose-500/25 text-rose-200 border-rose-500/45';
+
+                const ring = state.selectedDay === ds ? ' ring-2 ring-blue-400' : '';
+                const shortAmt = spent > 0 ? (spent >= 1000 ? (spent / 1000).toFixed(1) + 'k' : String(spent)) : '0';
+                cells.push(
+                    '<button data-day="' + ds + '" class="cal-btn h-10 rounded-xl border ' + cls + ring + ' flex flex-col items-center justify-center">' +
+                        '<span class="text-[11px] font-bold leading-none">' + day + '</span>' +
+                        '<span class="text-[9px] opacity-80 leading-none mt-0.5">' + shortAmt + '</span>' +
+                    '</button>'
+                );
+            }
+
+            return (
+                '<div class="bg-[#121927] p-4 rounded-3xl border border-slate-800/80 space-y-2.5">' +
+                    '<div class="flex items-center justify-between">' +
+                        '<h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Daily Heatmap</h3>' +
+                        (state.selectedDay
+                            ? '<button id="clearDayBtn" class="text-[11px] text-blue-400 font-semibold">Show all days</button>'
+                            : '<span class="text-[11px] text-slate-500">Tap day to filter</span>') +
+                    '</div>' +
+                    '<div class="grid grid-cols-7 gap-1.5 text-center text-[10px] font-bold text-slate-500">' +
+                        '<span>S</span><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span>' +
+                    '</div>' +
+                    '<div class="grid grid-cols-7 gap-1.5">' + cells.join('') + '</div>' +
+                '</div>'
+            );
+        }
+
+        function render() {
+            const root = document.getElementById('app');
+            if (!root) return;
+
+            try {
+                const cur = state.settings.currency || '৳';
+                const budget = Number(state.settings.monthlyBudget) || 35000;
+                const months = getMonths();
+                const periodList = getPeriodExpenses();
+                const filtered = getFiltered();
+
+                const periodTotal = periodList.reduce((s, e) => s + e.amount, 0);
+                const todayTotal = state.expenses
+                    .filter(e => e.date === todayStr)
+                    .reduce((s, e) => s + e.amount, 0);
+
+                const remaining = budget - periodTotal;
+                const daysInMo = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+                const daysLeft = Math.max(1, daysInMo - now.getDate() + 1);
+                const safePerDay = remaining > 0 ? Math.round(remaining / daysLeft) : 0;
+                const pct = Math.min(100, Math.round((periodTotal / (budget || 1)) * 100));
+
+                const catBreakdown = Object.keys(CATS).map(k => {
+                    const sum = periodList.filter(e => e.category === k).reduce((s, e) => s + e.amount, 0);
+                    return { key: k, label: CATS[k].label, bar: CATS[k].bar, sum: sum };
+                }).filter(c => c.sum > 0).sort((a, b) => b.sum - a.sum);
+
+                const walletBreakdown = Object.keys(WALLETS).map(k => {
+                    const sum = periodList.filter(e => e.wallet === k).reduce((s, e) => s + e.amount, 0);
+                    return { key: k, label: WALLETS[k].label, sum: sum };
+                });
+
+                const monthPillsHtml = months.map(m => {
+                    const active = state.selectedMonth === m
+                        ? 'bg-blue-600 text-white border-blue-500'
+                        : 'bg-[#121927] text-slate-400 border-slate-800';
+                    return '<button data-ym="' + m + '" class="ym-btn px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap border ' + active + '">' + esc(monthLabel(m)) + '</button>';
+                }).join('') +
+                '<button data-ym="all" class="ym-btn px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap border ' +
+                    (state.selectedMonth === 'all' ? 'bg-blue-600 text-white border-blue-500' : 'bg-[#121927] text-slate-400 border-slate-800') +
+                '">All Time</button>';
+
+                const catChipsHtml = catBreakdown.map(c => {
+                    const active = state.categoryFilter === c.key
+                        ? 'bg-blue-600 text-white border-blue-500'
+                        : 'bg-slate-900/80 text-slate-300 border-slate-800';
+                    return '<button data-cf="' + c.key + '" class="cf-btn flex-shrink-0 px-2.5 py-1 rounded-xl text-[11px] font-semibold border ' + active + '">' +
+                        esc(c.label) + ': ' + esc(cur) + c.sum.toLocaleString() +
+                    '</button>';
+                }).join('');
+
+                const presetsHtml = state.presets.map((p, idx) => {
+                    const wLbl = WALLETS[p.wallet] ? WALLETS[p.wallet].label : p.wallet;
+                    return '<button data-pidx="' + idx + '" class="pre-btn flex-shrink-0 bg-[#121927] hover:bg-[#172033] border border-slate-800 px-3 py-2 rounded-2xl text-left active:scale-95 transition">' +
+                        '<p class="text-xs font-bold text-slate-100">' + esc(p.label) + '</p>' +
+                        '<p class="text-[11px] font-extrabold text-blue-400 mt-0.5">' + esc(cur) + p.amount + ' <span class="text-[10px] font-normal text-slate-500">• ' + esc(wLbl) + '</span></p>' +
+                    '</button>';
+                }).join('');
+
+                const rowsHtml = filtered.length === 0
+                    ? '<div class="text-center py-10 bg-[#121927] rounded-3xl border border-slate-800/80 px-4">' +
+                        '<span class="material-symbols-outlined text-3xl text-slate-600 mb-1">receipt_long</span>' +
+                        '<p class="text-sm font-bold text-slate-300">No expenses in this view</p>' +
+                        '<p class="text-xs text-slate-500 mt-1">Tap <b>Backup</b> at top to import your JSON file, or tap <b>+</b> to add one.</p>' +
+                      '</div>'
+                    : filtered.map(e => {
+                        const c = CATS[e.category] || CATS.other;
+                        const w = WALLETS[e.wallet] || WALLETS.cash;
+                        const title = e.note && e.note.trim() ? e.note : c.label;
+                        return '<div class="bg-[#121927] px-3.5 py-3 rounded-2xl border border-slate-800/80 flex items-center justify-between gap-2">' +
+                            '<div class="flex items-center gap-3 min-w-0">' +
+                                '<div class="w-9 h-9 rounded-xl border ' + c.badge + ' flex items-center justify-center flex-shrink-0">' +
+                                    '<span class="material-symbols-outlined text-base">' + c.icon + '</span>' +
+                                '</div>' +
+                                '<div class="min-w-0">' +
+                                    '<p class="text-sm font-bold text-slate-100 truncate">' + esc(title) + '</p>' +
+                                    '<div class="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-400">' +
+                                        '<span>' + esc(c.label) + '</span>' +
+                                        '<span>•</span>' +
+                                        '<span class="px-1.5 py-0.5 rounded-md border text-[10px] font-semibold ' + w.badge + '">' + esc(w.label) + '</span>' +
+                                        '<span>•</span>' +
+                                        '<span>' + esc(shortDate(e.date)) + '</span>' +
+                                    '</div>' +
+                                '</div>' +
+                            '</div>' +
+                            '<div class="flex items-center gap-2 flex-shrink-0">' +
+                                '<span class="text-sm font-extrabold text-white">-' + esc(cur) + e.amount.toLocaleString() + '</span>' +
+                                '<button data-del="' + esc(e.id) + '" class="del-btn text-slate-600 hover:text-rose-400 transition">' +
+                                    '<span class="material-symbols-outlined text-base">delete</span>' +
+                                '</button>' +
+                            '</div>' +
+                        '</div>';
+                    }).join('');
+
+                const homeHtml =
+                    '<div class="bg-gradient-to-br from-[#162238] via-[#131c2e] to-[#0f172a] border border-slate-700/70 p-4 rounded-3xl shadow-xl space-y-3.5">' +
+                        '<div class="flex items-start justify-between gap-2">' +
+                            '<div>' +
+                                '<p class="text-[11px] font-bold uppercase tracking-wider text-blue-300/90">' +
+                                    (state.selectedMonth === 'all' ? 'All-Time Total Expense' : esc(monthLabel(state.selectedMonth)) + ' Total Expense') +
+                                '</p>' +
+                                '<p class="text-3xl font-extrabold text-white tracking-tight mt-0.5">' + esc(cur) + periodTotal.toLocaleString() + '</p>' +
+                                '<p class="text-[11px] text-slate-400 mt-1">Today: <span class="text-slate-200 font-semibold">' + esc(cur) + todayTotal.toLocaleString() + '</span> • ' + periodList.length + ' items</p>' +
+                            '</div>' +
+                            '<button id="budgetBtn" class="text-right bg-slate-900/70 hover:bg-slate-900 border border-slate-700/70 px-3 py-2 rounded-2xl transition">' +
+                                '<p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Budget</p>' +
+                                '<p class="text-sm font-extrabold text-slate-100 mt-0.5">' + esc(cur) + budget.toLocaleString() + '</p>' +
+                                '<p class="text-[10px] font-semibold ' + (remaining >= 0 ? 'text-emerald-400' : 'text-rose-400') + ' mt-0.5">' +
+                                    (remaining >= 0 ? esc(cur) + remaining.toLocaleString() + ' left' : 'Over ' + esc(cur) + Math.abs(remaining).toLocaleString()) +
+                                '</p>' +
+                            '</button>' +
+                        '</div>' +
+                        (state.selectedMonth !== 'all'
+                            ? '<div class="space-y-1.5 pt-1">' +
+                                '<div class="flex justify-between text-[11px] text-slate-400 font-medium">' +
+                                    '<span>' + Math.round((periodTotal / (budget || 1)) * 100) + '% of budget</span>' +
+                                    '<span>' + (state.selectedMonth === currentYm ? 'Safe/day: ' + esc(cur) + safePerDay.toLocaleString() + ' (' + daysLeft + 'd left)' : esc(monthLabel(state.selectedMonth))) + '</span>' +
+                                '</div>' +
+                                '<div class="w-full h-2 bg-slate-900 rounded-full overflow-hidden">' +
+                                    '<div class="h-full ' + (periodTotal > budget ? 'bg-rose-500' : 'bg-blue-500') + ' rounded-full" style="width:' + pct + '%"></div>' +
+                                '</div>' +
+                              '</div>'
+                            : '') +
+                        (catChipsHtml ? '<div class="pt-2 border-t border-slate-800/80 flex gap-1.5 overflow-x-auto no-scrollbar">' + catChipsHtml + '</div>' : '') +
+                    '</div>' +
+                    '<div>' +
+                        '<p class="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">Quick Presets</p>' +
+                        '<div class="flex gap-2 overflow-x-auto no-scrollbar pb-1">' + presetsHtml + '</div>' +
+                    '</div>' +
+                    '<div class="space-y-2">' +
+                        '<div class="flex items-center gap-2">' +
+                            '<input id="searchBox" type="text" value="' + esc(state.searchQuery) + '" placeholder="Search note, category, wallet..." class="flex-1 px-3.5 py-2 bg-[#121927] border border-slate-800 rounded-2xl text-xs text-slate-100 placeholder-slate-500 focus:border-blue-500 focus:outline-none" />' +
+                            ((state.categoryFilter !== 'all' || state.selectedDay || state.searchQuery)
+                                ? '<button id="resetBtn" class="px-3 py-2 bg-slate-800 text-blue-400 text-xs font-bold rounded-2xl">Reset</button>'
+                                : '') +
+                        '</div>' +
+                        '<div class="flex items-center justify-between pt-1">' +
+                            '<p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Transactions (' + filtered.length + ')</p>' +
+                            '<p class="text-[11px] font-bold text-slate-400">Shown: ' + esc(cur) + filtered.reduce((s, e) => s + e.amount, 0).toLocaleString() + '</p>' +
+                        '</div>' +
+                        '<div class="space-y-2">' + rowsHtml + '</div>' +
+                    '</div>';
+
+                const catBarsHtml = catBreakdown.length === 0
+                    ? '<p class="text-xs text-slate-500 py-4 text-center">No expenses for this period.</p>'
+                    : '<div class="space-y-3">' + catBreakdown.map(c => {
+                        const share = periodTotal > 0 ? Math.round((c.sum / periodTotal) * 100) : 0;
+                        return '<div class="space-y-1">' +
+                            '<div class="flex justify-between text-xs font-semibold">' +
+                                '<span class="text-slate-200">' + esc(c.label) + ' <span class="text-slate-500">(' + share + '%)</span></span>' +
+                                '<span class="text-white font-bold">' + esc(cur) + c.sum.toLocaleString() + '</span>' +
+                            '</div>' +
+                            '<div class="w-full h-2 bg-slate-900 rounded-full overflow-hidden">' +
+                                '<div class="h-full ' + c.bar + ' rounded-full" style="width:' + share + '%"></div>' +
+                            '</div>' +
+                        '</div>';
+                    }).join('') + '</div>';
+
+                const walletCardsHtml = walletBreakdown.map(w =>
+                    '<div class="bg-[#0d1320] p-3 rounded-2xl border border-slate-800">' +
+                        '<p class="text-xs font-semibold text-slate-400">' + esc(w.label) + '</p>' +
+                        '<p class="text-base font-extrabold text-white mt-0.5">' + esc(cur) + w.sum.toLocaleString() + '</p>' +
+                    '</div>'
+                ).join('');
+
+                const insightsHtml =
+                    '<div class="bg-[#121927] p-4 rounded-3xl border border-slate-800/80 space-y-3">' +
+                        '<div class="flex items-center justify-between">' +
+                            '<h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">Categories (' + esc(monthLabel(state.selectedMonth)) + ')</h2>' +
+                            '<span class="text-xs font-extrabold text-white">' + esc(cur) + periodTotal.toLocaleString() + '</span>' +
+                        '</div>' +
+                        catBarsHtml +
+                    '</div>' +
+                    '<div class="bg-[#121927] p-4 rounded-3xl border border-slate-800/80 space-y-3">' +
+                        '<h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">Wallets</h2>' +
+                        '<div class="grid grid-cols-2 gap-2.5">' + walletCardsHtml + '</div>' +
+                    '</div>' +
+                    buildHeatmapHtml(state.selectedMonth, periodList);
+
+                const addSheetHtml = state.showAddSheet
+                    ? '<div class="fixed inset-0 bg-black/75 z-50 flex items-end justify-center">' +
+                        '<div class="bg-[#121927] border-t border-slate-800 w-full max-w-md rounded-t-3xl p-5 space-y-3">' +
+                            '<div class="flex items-center justify-between">' +
+                                '<h3 class="text-base font-bold text-white">Add Expense</h3>' +
+                                '<button id="closeSheet" class="p-1.5 rounded-full bg-slate-800 text-slate-400"><span class="material-symbols-outlined text-base leading-none">close</span></button>' +
+                            '</div>' +
+                            '<div class="grid grid-cols-3 gap-2">' +
+                                '<div class="col-span-2">' +
+                                    '<label class="text-[10px] font-bold uppercase text-slate-400">Amount (' + esc(cur) + ')</label>' +
+                                    '<input id="inAmt" type="number" inputmode="decimal" value="' + esc(state.formAmount) + '" placeholder="0" class="w-full mt-1 text-2xl font-extrabold p-2.5 bg-[#0b101b] text-white rounded-2xl border border-slate-700 focus:border-blue-500 focus:outline-none" />' +
+                                '</div>' +
+                                '<div>' +
+                                    '<label class="text-[10px] font-bold uppercase text-slate-400">Date</label>' +
+                                    '<input id="inDate" type="date" value="' + esc(state.formDate) + '" class="w-full mt-1 text-xs font-bold p-3 bg-[#0b101b] text-slate-200 rounded-2xl border border-slate-700 focus:border-blue-500 focus:outline-none" />' +
+                                '</div>' +
+                            '</div>' +
+                            '<div class="grid grid-cols-4 gap-2">' +
+                                [50, 100, 500, 1000].map(v => '<button data-inc="' + v + '" class="inc-btn py-2 bg-slate-800 hover:bg-slate-700 rounded-xl text-xs font-bold text-slate-200">+' + v + '</button>').join('') +
+                            '</div>' +
+                            '<div>' +
+                                '<label class="text-[10px] font-bold uppercase text-slate-400">Note</label>' +
+                                '<input id="inNote" type="text" value="' + esc(state.formNote) + '" placeholder="Lunch, Rickshaw, Milk..." class="w-full mt-1 p-2.5 bg-[#0b101b] text-slate-100 rounded-2xl border border-slate-700 text-xs focus:border-blue-500 focus:outline-none" />' +
+                            '</div>' +
+                            '<div>' +
+                                '<label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Category</label>' +
+                                '<div class="flex flex-wrap gap-1.5">' +
+                                    Object.keys(CATS).map(k => '<button data-cat="' + k + '" class="cat-btn px-2.5 py-1.5 rounded-xl text-xs font-bold border ' + (state.formCategory === k ? 'bg-blue-600 text-white border-blue-500' : 'bg-[#0b101b] text-slate-400 border-slate-800') + '">' + esc(CATS[k].label) + '</button>').join('') +
+                                '</div>' +
+                            '</div>' +
+                            '<div>' +
+                                '<label class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Wallet</label>' +
+                                '<div class="grid grid-cols-4 gap-2">' +
+                                    Object.keys(WALLETS).map(k => '<button data-wal="' + k + '" class="wal-btn py-2 rounded-xl text-xs font-bold border ' + (state.formWallet === k ? 'bg-blue-600 text-white border-blue-500' : 'bg-[#0b101b] text-slate-400 border-slate-800') + '">' + esc(WALLETS[k].label) + '</button>').join('') +
+                                '</div>' +
+                            '</div>' +
+                            '<button id="saveEntryBtn" class="w-full py-3.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-2xl shadow-lg">Save Expense</button>' +
+                        '</div>' +
+                    '</div>'
+                    : '';
+
+                const budgetModalHtml = state.showBudgetModal
+                    ? '<div class="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-5">' +
+                        '<div class="bg-[#121927] border border-slate-800 w-full max-w-sm rounded-3xl p-5 space-y-4">' +
+                            '<h3 class="text-base font-bold text-white">Monthly Budget (' + esc(cur) + ')</h3>' +
+                            '<input id="inBudget" type="number" inputmode="numeric" value="' + budget + '" class="w-full text-xl font-extrabold p-3 bg-[#0b101b] text-white rounded-2xl border border-slate-700 focus:border-blue-500 focus:outline-none" />' +
+                            '<div class="flex gap-2">' +
+                                '<button id="cancelBudget" class="flex-1 py-2.5 bg-slate-800 text-slate-300 font-bold text-xs rounded-2xl">Cancel</button>' +
+                                '<button id="saveBudget" class="flex-1 py-2.5 bg-blue-600 text-white font-bold text-xs rounded-2xl">Save</button>' +
+                            '</div>' +
+                        '</div>' +
+                    '</div>'
+                    : '';
+
+                const backupModalHtml = state.showBackupModal
+                    ? '<div class="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-5">' +
+                        '<div class="bg-[#121927] border border-slate-800 w-full max-w-sm rounded-3xl p-5 space-y-4">' +
+                            '<div class="flex items-center justify-between">' +
+                                '<h3 class="text-base font-bold text-white">Backup & Restore</h3>' +
+                                '<button id="closeBackup" class="p-1 rounded-full bg-slate-800 text-slate-400"><span class="material-symbols-outlined text-base leading-none">close</span></button>' +
+                            '</div>' +
+                            '<div class="space-y-1.5">' +
+                                '<p class="text-xs font-bold text-slate-200">Restore JSON Backup</p>' +
+                                '<p class="text-[11px] text-slate-400">Choose your PocketFlow JSON backup file to restore saved entries.</p>' +
+                                '<input id="jsonPicker" type="file" accept="application/json,.json" class="block w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-600 file:text-white" />' +
+                            '</div>' +
+                            '<div class="pt-2 border-t border-slate-800 grid grid-cols-2 gap-2">' +
+                                '<button id="doExportJson" class="py-2.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-2xl">Save JSON</button>' +
+                                '<button id="doExportCsv" class="py-2.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-2xl">Export CSV</button>' +
+                            '</div>' +
+                        '</div>' +
+                    '</div>'
+                    : '';
+
+                root.innerHTML =
+                    (state.toast ? '<div class="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-slate-800 border border-slate-700 text-white text-xs font-semibold px-4 py-2 rounded-full shadow-xl">' + esc(state.toast) + '</div>' : '') +
+                    '<header class="px-4 pt-4 pb-3 bg-[#0b101b] border-b border-slate-800/80 flex items-center justify-between sticky top-0 z-30">' +
+                        '<div class="flex items-center gap-2.5">' +
+                            '<div class="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center text-xs font-black">PF</div>' +
+                            '<div>' +
+                                '<h1 class="text-sm font-bold text-white leading-none">PocketFlow</h1>' +
+                                '<p class="text-[11px] text-slate-400 mt-0.5">' + state.expenses.length + ' entries saved</p>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="flex items-center gap-1.5">' +
+                            '<button id="openBackup" class="px-2.5 py-1.5 bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold rounded-xl flex items-center gap-1">' +
+                                '<span class="material-symbols-outlined text-sm leading-none">upload_file</span>' +
+                                '<span>Backup</span>' +
+                            '</button>' +
+                            '<button id="cycleCur" class="px-2.5 py-1.5 bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold rounded-xl">' + esc(cur) + '</button>' +
+                        '</div>' +
+                    '</header>' +
+                    '<div class="px-4 py-2.5 bg-[#0b101b] border-b border-slate-800/70">' +
+                        '<form id="quickForm" class="relative flex items-center">' +
+                            '<span class="material-symbols-outlined absolute left-3 text-slate-500 text-lg">bolt</span>' +
+                            '<input id="quickBox" type="text" placeholder=\'Quick add: "Lunch 180 bkash" or "Rickshaw 40"\' class="w-full pl-9 pr-11 py-2.5 bg-[#121927] text-slate-100 placeholder-slate-500 text-xs rounded-2xl border border-slate-800 focus:border-blue-500 focus:outline-none" />' +
+                            '<button type="submit" class="absolute right-1.5 w-7 h-7 bg-blue-600 hover:bg-blue-500 text-white rounded-xl flex items-center justify-center">' +
+                                '<span class="material-symbols-outlined text-base">arrow_upward</span>' +
+                            '</button>' +
+                        '</form>' +
+                    '</div>' +
+                    '<div class="px-4 pt-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar">' + monthPillsHtml + '</div>' +
+                    '<main class="flex-1 px-4 pt-3 space-y-4">' + (state.activeTab === 'home' ? homeHtml : insightsHtml) + '</main>' +
+                    '<nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-[#0b101b] border-t border-slate-800/80 px-8 py-2.5 flex items-center justify-around z-30">' +
+                        '<button id="tabHome" class="flex flex-col items-center gap-0.5 ' + (state.activeTab === 'home' ? 'text-blue-400' : 'text-slate-500') + '">' +
+                            '<span class="material-symbols-outlined text-2xl">home</span>' +
+                            '<span class="text-[10px] font-bold">Expenses</span>' +
+                        '</button>' +
+                        '<button id="tabAdd" class="w-12 h-12 bg-blue-600 hover:bg-blue-500 text-white rounded-2xl flex items-center justify-center shadow-lg">' +
+                            '<span class="material-symbols-outlined text-2xl">add</span>' +
+                        '</button>' +
+                        '<button id="tabInsights" class="flex flex-col items-center gap-0.5 ' + (state.activeTab === 'insights' ? 'text-blue-400' : 'text-slate-500') + '">' +
+                            '<span class="material-symbols-outlined text-2xl">pie_chart</span>' +
+                            '<span class="text-[10px] font-bold">Insights</span>' +
+                        '</button>' +
+                    '</nav>' +
+                    addSheetHtml + budgetModalHtml + backupModalHtml;
+
+                bindAll();
+            } catch (err) {
+                root.innerHTML =
+                    '<div class="p-6 m-4 bg-[#121927] border border-rose-500/40 rounded-3xl space-y-3">' +
+                        '<p class="text-sm font-bold text-rose-300">Display recovery mode</p>' +
+                        '<p class="text-xs text-slate-400">' + esc(err && err.message ? err.message : 'Render error') + '</p>' +
+                        '<button id="hardResetBtn" class="px-4 py-2 bg-blue-600 text-white text-xs font-bold rounded-xl">Reset App State</button>' +
+                    '</div>';
+                const btn = document.getElementById('hardResetBtn');
+                if (btn) btn.onclick = function () {
+                    localStorage.removeItem(STORAGE_KEY);
+                    location.reload();
+                };
+            }
+        }
+
+        function bindAll() {
+            const on = (id, fn) => {
+                const el = document.getElementById(id);
+                if (el) el.onclick = fn;
+            };
+
+            on('openBackup', () => { state.showBackupModal = true; render(); });
+            on('closeBackup', () => { state.showBackupModal = false; render(); });
+            on('doExportJson', downloadJson);
+            on('doExportCsv', downloadCsv);
+
+            const picker = document.getElementById('jsonPicker');
+            if (picker) picker.onchange = e => {
+                if (e.target.files && e.target.files[0]) importJsonFile(e.target.files[0]);
+            };
+
+            on('cycleCur', () => {
+                state.settings.currency = state.settings.currency === '৳' ? '$' : state.settings.currency === '$' ? '€' : '৳';
+                persist();
+                render();
+            });
+
+            document.querySelectorAll('.ym-btn').forEach(b => {
+                b.onclick = () => {
+                    state.selectedMonth = b.getAttribute('data-ym') || currentYm;
+                    state.selectedDay = null;
+                    render();
+                };
+            });
+
+            document.querySelectorAll('.cf-btn').forEach(b => {
+                b.onclick = () => {
+                    const k = b.getAttribute('data-cf');
+                    state.categoryFilter = state.categoryFilter === k ? 'all' : k;
+                    render();
+                };
+            });
+
+            document.querySelectorAll('.cal-btn').forEach(b => {
+                b.onclick = () => {
+                    const d = b.getAttribute('data-day');
+                    state.selectedDay = state.selectedDay === d ? null : d;
+                    state.activeTab = 'home';
+                    render();
+                };
+            });
+
+            on('clearDayBtn', () => { state.selectedDay = null; render(); });
+
+            const qForm = document.getElementById('quickForm');
+            if (qForm) qForm.onsubmit = e => {
+                e.preventDefault();
+                const box = document.getElementById('quickBox');
+                const parsed = parseQuick(box ? box.value : '');
+                if (!parsed) {
+                    toast('Try "Lunch 180 bkash"');
+                    return;
+                }
+                if (box) box.value = '';
+                addEntry(parsed.amount, parsed.note, parsed.category, parsed.wallet, todayStr);
+            };
+
+            document.querySelectorAll('.pre-btn').forEach(b => {
+                b.onclick = () => {
+                    const p = state.presets[Number(b.getAttribute('data-pidx'))];
+                    if (p) addEntry(p.amount, p.label, p.category, p.wallet, todayStr);
+                };
+            });
+
+            const sBox = document.getElementById('searchBox');
+            if (sBox) sBox.oninput = e => {
+                state.searchQuery = e.target.value;
+                render();
+                const restored = document.getElementById('searchBox');
+                if (restored) {
+                    restored.focus();
+                    restored.setSelectionRange(restored.value.length, restored.value.length);
+                }
+            };
+
+            on('resetBtn', () => {
+                state.categoryFilter = 'all';
+                state.selectedDay = null;
+                state.searchQuery = '';
+                render();
+            });
+
+            document.querySelectorAll('.del-btn').forEach(b => {
+                b.onclick = () => {
+                    const id = b.getAttribute('data-del');
+                    state.expenses = state.expenses.filter(x => x.id !== id);
+                    persist();
+                    render();
+                    toast('Deleted');
+                };
+            });
+
+            on('tabHome', () => { state.activeTab = 'home'; render(); });
+            on('tabInsights', () => { state.activeTab = 'insights'; render(); });
+            on('tabAdd', () => {
+                state.formDate = todayStr;
+                state.showAddSheet = true;
+                render();
+            });
+
+            on('closeSheet', () => { state.showAddSheet = false; render(); });
+
+            document.querySelectorAll('.inc-btn').forEach(b => {
+                b.onclick = () => {
+                    const inc = Number(b.getAttribute('data-inc')) || 0;
+                    const el = document.getElementById('inAmt');
+                    const curVal = Number(el && el.value ? el.value : state.formAmount) || 0;
+                    state.formAmount = String(curVal + inc);
+                    if (el) el.value = state.formAmount;
+                };
+            });
+
+            document.querySelectorAll('.cat-btn').forEach(b => {
+                b.onclick = () => {
+                    const elA = document.getElementById('inAmt');
+                    const elN = document.getElementById('inNote');
+                    const elD = document.getElementById('inDate');
+                    if (elA) state.formAmount = elA.value;
+                    if (elN) state.formNote = elN.value;
+                    if (elD) state.formDate = elD.value;
+                    state.formCategory = b.getAttribute('data-cat') || 'food';
+                    render();
+                };
+            });
+
+            document.querySelectorAll('.wal-btn').forEach(b => {
+                b.onclick = () => {
+                    const elA = document.getElementById('inAmt');
+                    const elN = document.getElementById('inNote');
+                    const elD = document.getElementById('inDate');
+                    if (elA) state.formAmount = elA.value;
+                    if (elN) state.formNote = elN.value;
+                    if (elD) state.formDate = elD.value;
+                    state.formWallet = b.getAttribute('data-wal') || 'cash';
+                    render();
+                };
+            });
+
+            on('saveEntryBtn', () => {
+                const elA = document.getElementById('inAmt');
+                const elN = document.getElementById('inNote');
+                const elD = document.getElementById('inDate');
+                addEntry(
+                    elA ? elA.value : state.formAmount,
+                    elN ? elN.value : state.formNote,
+                    state.formCategory,
+                    state.formWallet,
+                    elD ? elD.value : state.formDate
+                );
+            });
+
+            on('budgetBtn', () => { state.showBudgetModal = true; render(); });
+            on('cancelBudget', () => { state.showBudgetModal = false; render(); });
+            on('saveBudget', () => {
+                const el = document.getElementById('inBudget');
+                const val = Number(el && el.value);
+                if (Number.isFinite(val) && val > 0) {
+                    state.settings.monthlyBudget = val;
+                    persist();
+                    toast('Budget updated');
+                }
+                state.showBudgetModal = false;
+                render();
+            });
+        }
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', render);
+        } else {
+            render();
+        }
+    })();
+    </script>
+</body>
+</html>
